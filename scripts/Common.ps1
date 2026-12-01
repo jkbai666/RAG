@@ -11,9 +11,9 @@ function Import-AppEnvironment {
     # Spring can bind inherited environment variables even when YAML uses literal values.
     # Clear both the old placeholders and relaxed-binding names before spawning Java.
     $legacyModelNames = @([Environment]::GetEnvironmentVariables('Process').Keys) | Where-Object {
-        $_ -match '^(CHAT_|EMBEDDING_|CHUNK_|MODEL_|RETRIEVAL_)' -or
+        $_ -match '^(CHAT_|EMBEDDING_|CHUNK_|MODEL_|RETRIEVAL_|RERANK_)' -or
         $_ -eq 'CHROMA_COLLECTION' -or
-        $_ -match '^RAG_(CHAT|EMBEDDING|CHUNK|CHROMA_?COLLECTION|TIMEOUT_?SECONDS|MIN_?SCORE)'
+        $_ -match '^RAG_(CHAT|EMBEDDING|CHUNK|RETRIEVAL|RERANK|CHROMA_?COLLECTION|TIMEOUT_?SECONDS|MIN_?SCORE)'
     }
     foreach ($name in $legacyModelNames) {
         Remove-Item -LiteralPath ("Env:$name") -ErrorAction SilentlyContinue

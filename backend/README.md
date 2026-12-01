@@ -64,7 +64,7 @@ DeepSeek 请求显式 thinking.type=disabled，并使用 response_format.type=js
 - MySQL 先保存全部稳定分块 ID 和正文，再分批向量化、写入真实 Chroma。全部完成后才切换到 READY。失败和 PROCESSING 文档均不会进入问答上下文。
 - 重启将中断的 PROCESSING 标为 FAILED。清理任务在启动 10 秒后开始，每 30 秒重试残留索引；清理未完成时仍保留稳定 ID 供重试。
 - 删除 PROCESSING 返回 409。其他文档先在 MySQL 中变为不可检索，再删除向量，最后删除 MySQL 数据。失败保留 FAILED 记录和错误，重复 DELETE 可重试；后台清理不会自动删掉失败文档记录。
-- 问答最多召回五个候选，使用 MySQL READY 状态和正文重新核对。完整分块无法放入上下文时返回 422，不截断分块，不假装没有依据。
+- 问答默认混合召回：两路各最多20个候选，经MySQL READY复核、RRF融合最多30个及可选重排序后，最终最多选择五块。完整分块无法放入上下文时返回422，不截断分块，不假装没有依据。
 - 生成请求要求 JSON 对象：answer、grounded、citationIds。只允许引用实际上下文中的 ID，并在返回前重新读取 MySQL 核对来源。坏 JSON、坏引用、空回答和矛盾的 grounded 标记返回 502。
 - 无有效召回或模型声明证据不足时返回 grounded=false、sources=[]，使用统一的依据不足文案。技术异常不会伪装成此状态。
 - 问答持有读锁直到生成和最后校验结束，删除通过写锁串行化。已经开始的问答可以先于删除完成；删除成功后开始的问答不会使用已删文档。
@@ -103,3 +103,49 @@ Remove-Item Env:REAL_API_TEST_URL
 ## 固定依赖
 
 Spring Boot 3.5.16、LangChain4j core/OpenAI 1.22.0、LangChain4j Chroma 1.22.0-beta32、PDFBox 3.0.7。MySQL Connector/J 和 Flyway 版本由 Spring Boot BOM 固定。使用 JdbcTemplate，不引入 JPA、Redis、消息队列或 Python RAG 服务。
+
+## 混合检索与重排序（UC-005）
+
+生产Spring注入的检索链为：独立检索问题 → Chroma扩大召回 → Lucene BM25关键词召回 → MySQL状态复核 → RRF融合 → 可选百炼重排序 → 最多5块 → 上下文预算选择 → 既有生成与引用校验。两条召回路径当前按顺序执行，并非并发请求。
+
+YAML中 `rag` 下已有以下配置，不要重复新增rag节点：
+
+```yaml
+rag:
+  retrieval:
+    mode: HYBRID
+    vector-candidates: 20
+    keyword-candidates: 20
+    fused-candidates: 30
+    rrf-k: 60
+    top-k: 5
+  rerank:
+    enabled: true
+    endpoint: "" # 完整百炼原生文本排序URL
+    api-key: "" # 填写与地址区域、业务空间匹配的百炼Key
+    model: qwen3-rerank
+    timeout-seconds: 10
+    max-input-bytes: 120000
+```
+
+**Reranker不是生成模型接口，也不是向量模型接口。** `endpoint` 填完整原生排序地址，不填 `/compatible-mode/v1` 或聊天URL。请按百炼文本排序API文档及自己的业务空间复制地址，例如北京业务空间原生路径形如：
+
+```text
+https://<业务空间ID>.cn-beijing.maas.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank
+```
+
+这是占位形状，不是可直接调用的真实地址。控制台地址、Key区域和模型开通情况必须一致。若现有百炼Key具有该服务权限，可以自行在独立配置槽填同一个Key；程序不会自动借用embedding-api-key，也不会猜测业务空间域名。官方协议说明：https://help.aliyun.com/zh/model-studio/text-rerank-api 。本轮没有调用真实厂商。
+
+排序请求体是原生 `model/input.query/input.documents/parameters.top_n/parameters.return_documents`，Bearer鉴权。对融合后的全部候选请求完整排序，不只重排原来5块。响应索引必须完整、不重复、不越界，分数有限且在0～1；坏响应整次退回原RRF顺序。相同分数保持候选顺序，不跨请求解释绝对分数。
+
+独立请求超时默认10秒，不自动重试、不跟随重定向；正文响应最多1MiB。按UTF-8字节数保守限制每个query/document对最多4000字节、所有对最多120000字节，问题字节按候选数重复计入；不静默截断问题或证据。输入过大时本次排序降级RRF，不影响原文或导入。这个预算不是厂商精确Tokenizer计算，可能保守跳过中文长问题。
+
+未配置地址或Key时仍能启动，混合检索可用，但排序不会发请求；内部trace和日志记录 `RERANK_NOT_CONFIGURED`。排序失败或非法响应按安全原因代码降级，不能把降级描述为排序已生效。单条召回路故障且另一条有有效候选时可继续；没有有效候选且任一路故障则返回检索错误，避免把服务故障冒充资料不足。两路均成功且均无候选，才走既有无依据回答。
+
+Lucene 9.12.3使用中文分词与BM25，并对编号/日期/数字的完整ASCII词增加匹配权重。索引仅存在进程内存，首次查询从MySQL READY且未请求删除的分块构建；READY新导入、删除停止检索和启动恢复会使其失效，下次查询重建。不重新调用Qwen，不重写旧分块或向量；原有知识库在重启后可参与关键词检索。首次查询或大库失效后重建会增加耗时和内存，本版仍只支持单后端实例，不支持绕过应用直接改MySQL后自动感知变化。
+
+回到原单向量流程：`retrieval.mode: VECTOR`，同时可设 `rerank.enabled: false`，然后重建并重启。VECTOR模式固定保留原Top5，不运行关键词或排序。旧RagService五/六参数构造器也固定走legacy VECTOR，仅用于UC-004冻结实验及兼容测试；正常Spring使用新增检索服务。历史UC-004的57.42%/68.88%等数字不是本轮混合检索的效果数据。
+
+根启动脚本清理继承的 `RAG_RETRIEVAL_*`、`RAG_RERANK_*`、`RERANK_*`，不从 `.local/app.env` 导入它们，日常配置以YAML为准。修改YAML后须重新构建后端并重启；原有模型Key和排序Key都会进入JAR，不可提交或分享。
+
+新回归全部用本机HTTP/H2及真实Lucene，未验证真实云端排序可用性或质量增益。具体结果见 [UC-005实施记录](../docs/02-需求实现/UC-005-混合检索与重排序/2026-12-01-02-overall-plan.md)。

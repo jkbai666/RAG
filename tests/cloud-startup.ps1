@@ -54,6 +54,10 @@ CHUNK_OVERLAP=50
 CHROMA_COLLECTION=rag_mvp
 MODEL_TIMEOUT_SECONDS=5
 RETRIEVAL_MIN_SCORE=0.1
+RERANK_API_KEY=local-not-a-secret
+RAG_RETRIEVAL_MODE=VECTOR
+RAG_RERANK_ENDPOINT=http://fixture.invalid/rerank
+RAG_RERANK_APIKEY=local-not-a-secret
 RAG_CHATAPIKEY=local-not-a-secret
 RAG_EMBEDDING_DIMENSIONS=512
 SPRING_APPLICATION_JSON={"rag":{"chat-api-key":"local-not-a-secret"}}
@@ -65,7 +69,9 @@ UNRELATED_FILE_SETTING=must-not-be-imported
         'CHUNK_SIZE','CHUNK_OVERLAP','CHROMA_COLLECTION','MODEL_TIMEOUT_SECONDS','RETRIEVAL_MIN_SCORE',
         'RAG_CHATAPIKEY','RAG_CHAT_API_KEY','RAG_EMBEDDINGDIMENSIONS','RAG_EMBEDDING_DIMENSIONS',
         'RAG_CHUNKSIZE','RAG_CHUNK_SIZE','RAG_CHROMACOLLECTION','RAG_CHROMA_COLLECTION',
-        'RAG_TIMEOUTSECONDS','RAG_TIMEOUT_SECONDS','RAG_MINSCORE','RAG_MIN_SCORE')
+        'RAG_TIMEOUTSECONDS','RAG_TIMEOUT_SECONDS','RAG_MINSCORE','RAG_MIN_SCORE',
+        'RERANK_API_KEY','RAG_RETRIEVAL_MODE','RAG_RETRIEVAL_VECTORCANDIDATES',
+        'RAG_RERANK_ENDPOINT','RAG_RERANK_APIKEY','RAG_RERANK_API_KEY')
     foreach ($name in $legacyNames) { [Environment]::SetEnvironmentVariable($name, 'inherited-legacy-fixture', 'Process') }
     [Environment]::SetEnvironmentVariable('UNRELATED_FILE_SETTING', $null, 'Process')
     [Environment]::SetEnvironmentVariable('SPRING_APPLICATION_JSON', $null, 'Process')
@@ -132,8 +138,8 @@ function Start-ManagedProcess {
     $global:CloudStartupTestState.Processes.Add($Name)
     if ($Name -eq 'backend') {
         $remaining = @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {
-            $_ -match '^(CHAT_|EMBEDDING_|CHUNK_|MODEL_|RETRIEVAL_)' -or $_ -eq 'CHROMA_COLLECTION' -or
-            $_ -match '^RAG_(CHAT|EMBEDDING|CHUNK|CHROMA_?COLLECTION|TIMEOUT_?SECONDS|MIN_?SCORE)'
+            $_ -match '^(CHAT_|EMBEDDING_|CHUNK_|MODEL_|RETRIEVAL_|RERANK_)' -or $_ -eq 'CHROMA_COLLECTION' -or
+            $_ -match '^RAG_(CHAT|EMBEDDING|CHUNK|RETRIEVAL|RERANK|CHROMA_?COLLECTION|TIMEOUT_?SECONDS|MIN_?SCORE)'
         })
         if ($remaining.Count -gt 0) { throw 'Model overrides reached the backend process.' }
         if ($env:DB_PASSWORD -cne 'fixture=db=password') { throw 'Infrastructure credentials missing from backend environment.' }

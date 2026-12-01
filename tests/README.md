@@ -91,3 +91,13 @@ pwsh -NoProfile -File tests/cloud-startup.ps1
 ~~~
 
 使用临时配置验证环境变量白名单、旧模型值隔离、脚本语法和默认无本地模型依赖。不启动数据库，不修改私有配置，不调用云端接口。后端 CloudModelProtocolTest 用本机 HTTP 替身检查实际 SDK 发出的协议，不替代厂商联通验收。
+
+## 8. 混合检索与排序隔离回归（UC-005）
+
+```powershell
+mvn -f backend/pom.xml '-Dtest=KeywordIndexTest,RerankerProtocolTest,RetrievalServiceTest,HybridRetrievalIntegrationTest,RetrievalConfigurationTest' test
+```
+
+测试使用真实Lucene9.12.3、H2/Flyway、生产Spring构造器与本机HTTP替身。覆盖中文/编号/数值、BM25、缓存失效、20候选、RRF去重和30候选排序、READY/删除过滤、上下文预算、会话幂等、排序原生协议和降级。向量/排序/生成质量使用明确替身，不能据这些测试声称真实检索或回答质量提升。
+
+本轮 `mvn package` 共369项，368通过、1项真实服务测试显式跳过。安全扫描器自测9项，启动隔离74项通过。以后测试数量以最新报告为准。完整结果和未验证项见 [UC-005实施记录](../docs/02-需求实现/UC-005-混合检索与重排序/2026-12-01-02-overall-plan.md)。

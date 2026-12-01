@@ -87,8 +87,12 @@ public class LangChainGateway implements ModelGateway {
         } catch (RuntimeException e) { throw ApiException.upstream(e,"Chroma"); }
     }
     @Override public List<String> retrieve(Embedding embedding) {
+        return retrieve(embedding,5);
+    }
+    @Override public List<String> retrieve(Embedding embedding,int maxResults) {
+        if (maxResults<1 || maxResults>100) throw new IllegalArgumentException("Invalid retrieval limit");
         try {
-            return store().search(EmbeddingSearchRequest.builder().queryEmbedding(embedding).maxResults(5)
+            return store().search(EmbeddingSearchRequest.builder().queryEmbedding(embedding).maxResults(maxResults)
                 .minScore(p.minScore()).build()).matches().stream().map(m -> m.embeddingId()).toList();
         } catch (RuntimeException e) { throw ApiException.upstream(e,"Chroma"); }
     }

@@ -53,6 +53,7 @@ public class RagService {
     private final RagProperties p;
     private final ChunkingService chunkingService;
     private final ModelGateway gateway;
+    private final RetrievalService retrieval;
     private final ObjectMapper json;
     // Chat owns a read lock through generation + source validation. Delete linearizes under the write lock.
     private final ReentrantReadWriteLock lock=new ReentrantReadWriteLock(true);
@@ -62,12 +63,21 @@ public class RagService {
     public RagService(RagRepository repo,RagProperties p,DocumentParser parser,ModelGateway gateway,ObjectMapper json) {
         this(repo,p,parser,gateway,json,new ChunkingService(parser,gateway,new ChunkingProperties(),json));
     }
-    @Autowired
     public RagService(RagRepository repo,RagProperties p,DocumentParser parser,ModelGateway gateway,ObjectMapper json,
                       ChunkingService chunkingService) {
-        this.repo=repo; this.p=p; this.gateway=gateway; this.json=json; this.chunkingService=chunkingService;
+        this(repo,p,parser,gateway,json,chunkingService,RetrievalService.legacyVector(repo,gateway));
     }
-    @PostConstruct public void recover() { repo.recoverInterrupted(); }
+    @Autowired
+    public RagService(RagRepository repo,RagProperties p,DocumentParser parser,ModelGateway gateway,ObjectMapper json,
+                      ChunkingService chunkingService,RetrievalService retrieval) {
+        this.repo=repo; this.p=p; this.gateway=gateway; this.json=json; this.chunkingService=chunkingService;
+        this.retrieval=java.util.Objects.requireNonNull(retrieval);
+    }
+    @PostConstruct public void recover() {
+        lock.writeLock().lock();
+        try { repo.recoverInterrupted(); }
+        finally { try { retrieval.invalidate(); } finally { lock.writeLock().unlock(); } }
+    }
     @PreDestroy public void shutdown() {
         imports.shutdown();
         try { if (!imports.awaitTermination(5,TimeUnit.SECONDS)) imports.shutdownNow(); }
@@ -131,7 +141,7 @@ public class RagService {
                 gateway.index(batch,vectors);
             }
             lock.writeLock().lock();
-            try { repo.markReady(id,chunks.size()); } finally { lock.writeLock().unlock(); }
+            try { repo.markReady(id,chunks.size()); retrieval.invalidate(); } finally { lock.writeLock().unlock(); }
         } catch (RuntimeException e) {
             lock.writeLock().lock();
             try {
@@ -146,6 +156,7 @@ public class RagService {
             Document doc=repo.getDocument(id);
             if ("PROCESSING".equals(doc.status())) throw new ApiException(409,"DOCUMENT_PROCESSING","处理中的文档暂不能删除，请等待处理结束");
             repo.requestDeletion(id); // Commit non-searchable state before touching the derived index.
+            retrieval.invalidate();
             try { cleanup(id); repo.deleteDocument(id); }
             catch (RuntimeException e) {
                 repo.cleanupFailed(id);
@@ -191,8 +202,9 @@ public class RagService {
         return chat(value,previous,ignored -> {});
     }
     /** Internal evaluation observation only; never exposed by an HTTP controller. */
-    public record RetrievalTrace(List<Source> retrieved,List<Source> context) {
+    public record RetrievalTrace(List<Source> retrieved,List<Source> context,RetrievalService.Diagnostics diagnostics) {
         public RetrievalTrace { retrieved=List.copyOf(retrieved); context=List.copyOf(context); }
+        public RetrievalTrace(List<Source> retrieved,List<Source> context) { this(retrieved,context,null); }
     }
     public Answer chat(String value,List<HistoryTurn> previous,Consumer<RetrievalTrace> observer) {
         java.util.Objects.requireNonNull(observer);
@@ -205,14 +217,14 @@ public class RagService {
             ensureProfile();
             while (!history.isEmpty() && cost(REWRITE_SYSTEM,rewritePrompt(question,history))>p.chatContextBudget()) history.remove(0);
             String retrievalQuestion=history.isEmpty() ? question : rewrite(question,history);
-            var vector=gateway.embed(List.of(retrievalQuestion)).get(0);
+            RetrievalService.Result result=retrieval.retrieve(retrievalQuestion);
             LinkedHashMap<String,Source> valid=new LinkedHashMap<>();
-            for (String id:gateway.retrieve(vector)) {
-                Source source=repo.readySource(id);
-                if (source!=null && valid.size()<5) valid.putIfAbsent(id,source);
+            for (Source candidate:result.finalSources()) {
+                Source source=repo.readySource(candidate.chunkId());
+                if (source!=null && valid.size()<5) valid.putIfAbsent(source.chunkId(),source);
             }
             if (valid.isEmpty()) {
-                observer.accept(new RetrievalTrace(List.of(),List.of()));
+                observer.accept(new RetrievalTrace(List.of(),List.of(),result.diagnostics()));
                 return new Answer(INSUFFICIENT,false,List.of());
             }
             List<Source> context=new ArrayList<>();
@@ -221,7 +233,7 @@ public class RagService {
                 List<Source> attempt=new ArrayList<>(context); attempt.add(candidate);
                 if (cost(SYSTEM,userPrompt(question,retrievalQuestion,attempt,List.of()))<=p.chatContextBudget()) context.add(candidate);
             }
-            observer.accept(new RetrievalTrace(new ArrayList<>(valid.values()),context));
+            observer.accept(new RetrievalTrace(new ArrayList<>(valid.values()),context,result.diagnostics()));
             if (context.isEmpty()) throw new ApiException(422,"CONTEXT_LIMIT","问题和来源超出模型上下文预算，请缩短问题或提高服务端上下文配置");
             while (!history.isEmpty() && cost(SYSTEM,userPrompt(question,retrievalQuestion,context,history))>p.chatContextBudget()) history.remove(0);
             String raw=gateway.generate(SYSTEM,userPrompt(question,retrievalQuestion,context,history));

@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-SECRET_NAMES = ('DB_PASSWORD', 'DB_ROOT_PASSWORD', 'CHAT_API_KEY', 'EMBEDDING_API_KEY')
+SECRET_NAMES = ('DB_PASSWORD', 'DB_ROOT_PASSWORD', 'CHAT_API_KEY', 'EMBEDDING_API_KEY', 'RERANK_API_KEY')
 # Exact documented examples only: do not exempt arbitrary short/test-looking keys.
 EXAMPLES = {
     'local-not-a-secret',
@@ -38,7 +38,7 @@ def read_environment(path):
 
 
 def yaml_key_values(path):
-    """Read the two scalar key fields without requiring a new YAML dependency.
+    """Read model/rerank scalar key fields without requiring a new YAML dependency.
 
     Supports the application's plain/single/double quoted scalar fields, including
     comments. Reject unsupported block/alias/tag syntax rather than silently
@@ -46,7 +46,7 @@ def yaml_key_values(path):
     """
     if not path.is_file():
         raise SafeCheckError('application.yml is missing')
-    field = re.compile(r'^\s*(?:chat-api-key|embedding-api-key)\s*:\s*(.*?)\s*$')
+    field = re.compile(r'^\s*(?:chat-api-key|embedding-api-key|api-key)\s*:\s*(.*?)\s*$')
     result = []
     for line_number, line in enumerate(path.read_text('utf-8-sig').splitlines(), 1):
         match = field.match(line)
@@ -103,7 +103,8 @@ def scan(root):
         needles.add(json.dumps(secret, ensure_ascii=True)[1:-1].encode('utf-8'))
     checked = 0
     for folder in (root / 'frontend-chat/dist', root / 'frontend-docs/dist', root / '.local/logs',
-                   root / 'evaluation', root / 'docs/02-需求实现/UC-004-AI切块与量化评测'):
+                   root / 'evaluation', root / 'docs/02-需求实现/UC-004-AI切块与量化评测',
+                   root / 'docs/02-需求实现/UC-005-混合检索与重排序'):
         for file in sorted(folder.rglob('*')):
             if not file.is_file():
                 continue
@@ -183,6 +184,21 @@ class SecurityCheckTests(unittest.TestCase):
 
     def test_missing_assets_are_not_a_vacuous_pass(self):
         self.asset.unlink()
+        with self.assertRaises(SafeCheckError):
+            scan(self.root)
+
+    def test_nested_rerank_key_is_scanned_without_echo(self):
+        self.yaml.write_text('rag:\n  chat-api-key: ""\n  embedding-api-key: ""\n'
+                             '  rerank:\n    api-key: fixture-ranking-private-value\n', encoding='utf-8')
+        self.asset.write_text('fixture-ranking-private-value', encoding='utf-8')
+        with self.assertRaises(SafeCheckError) as error:
+            scan(self.root)
+        self.assertNotIn('fixture-ranking-private-value', str(error.exception))
+
+    def test_rerank_environment_key_is_scanned(self):
+        self.env.write_text('RERANK_API_KEY=fixture-ranking-env-value\n', encoding='utf-8')
+        self.yaml.write_text('rag:\n  rerank:\n    api-key: ${RERANK_API_KEY:}\n', encoding='utf-8')
+        self.asset.write_text('fixture-ranking-env-value', encoding='utf-8')
         with self.assertRaises(SafeCheckError):
             scan(self.root)
 

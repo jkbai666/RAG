@@ -74,6 +74,12 @@ public class RagRepository {
             (r,n) -> new Source(r.getString("id"),r.getString("document_id"),r.getString("file_name"),r.getInt("chunk_index"),
                     r.getString("text"),nullableInt(r,"page_start"),nullableInt(r,"page_end")),chunkId).stream().findFirst().orElse(null);
     }
+    /** Read-only snapshot for rebuilding the derived keyword index, with deterministic ordering. */
+    public List<Source> readySources() {
+        return db.query("SELECT c.*,d.file_name FROM rag_chunks c JOIN rag_documents d ON d.id=c.document_id WHERE d.status='READY' AND d.deletion_requested=FALSE ORDER BY d.id,c.chunk_index,c.id",
+            (r,n) -> new Source(r.getString("id"),r.getString("document_id"),r.getString("file_name"),r.getInt("chunk_index"),
+                    r.getString("text"),nullableInt(r,"page_start"),nullableInt(r,"page_end")));
+    }
     public void requestDeletion(String id) {
         db.update("UPDATE rag_documents SET status='FAILED',chunk_count=0,error_message='正在删除文档',cleanup_pending=TRUE,deletion_requested=TRUE WHERE id=?",id);
     }

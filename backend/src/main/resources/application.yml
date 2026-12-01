@@ -40,6 +40,21 @@ rag:
   chat-context-budget: ${CHAT_CONTEXT_BUDGET:7000}
   chunk-size: 800
   chunk-overlap: 100
+  # UC-005: hybrid retrieval; rerank needs a complete regional/workspace endpoint and key.
+  retrieval:
+    mode: HYBRID
+    vector-candidates: 20
+    keyword-candidates: 20
+    fused-candidates: 30
+    rrf-k: 60
+    top-k: 5
+  rerank:
+    enabled: true
+    endpoint: "" # Full DashScope native text-rerank URL; see backend/README.md.
+    api-key: ""
+    model: qwen3-rerank
+    timeout-seconds: 10
+    max-input-bytes: 120000
   # UC-004: experimental AI chunking; RULE stays default until evaluation gates pass.
   chunking:
     strategy: RULE
